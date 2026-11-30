@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "markdown-knowledge-mcp"
+version = "0.1.0"
+description = "Local, citation-first Markdown retrieval for MCP clients."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.26,<2"]
+
+[project.scripts]
+markdown-knowledge-mcp = "markdown_knowledge_mcp.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["markdown_knowledge_mcp"]
