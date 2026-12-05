@@ -11,11 +11,17 @@ import re
 import sqlite3
 import stat
 import threading
-from typing import Iterator
+import time
+from typing import Iterable, Iterator
 
-MAX_FILE_BYTES = 1_048_576
-MAX_CORPUS_BYTES = 16 * MAX_FILE_BYTES
-MAX_FILES = 1_000
+from .extract import OFFICE, PDF, SUPPORTED, Unreadable, to_markdown
+
+BINARY = OFFICE | PDF
+
+MAX_FILE_BYTES = 1_048_576  # Markdown and other text files
+MAX_DOCUMENT_BYTES = 32 * MAX_FILE_BYTES  # Word, PDF, Excel and PowerPoint files
+MAX_CORPUS_BYTES = 64 * MAX_FILE_BYTES  # extracted text across the whole index
+MAX_FILES = 5_000
 MAX_ENTRIES = 20_000
 MAX_DEPTH = 16
 MAX_SECTIONS = 25_000
@@ -153,10 +159,12 @@ def _documents(directory: int, prefix: str, depth: int, budget: Budget) -> Itera
                 continue
             finally:
                 os.close(child)
-        elif stat.S_ISREG(mode) and Path(name).suffix.lower() in {".md", ".markdown"}:
+        elif stat.S_ISREG(mode) and Path(name).suffix.lower() in SUPPORTED:
             if budget.files >= MAX_FILES or budget.bytes >= MAX_CORPUS_BYTES:
                 budget.limited = True
                 return
+            suffix = Path(name).suffix.lower()
+            cap = MAX_DOCUMENT_BYTES if suffix in BINARY else MAX_FILE_BYTES
             try:
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             except OSError:
@@ -165,21 +173,24 @@ def _documents(directory: int, prefix: str, depth: int, budget: Budget) -> Itera
                 metadata = os.fstat(fd)
                 if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                     continue
-                cap = min(MAX_FILE_BYTES, MAX_CORPUS_BYTES - budget.bytes)
                 if metadata.st_size > cap:
                     budget.limited = True
                     continue
                 with os.fdopen(os.dup(fd), "rb") as buffer:
                     payload = buffer.read(cap + 1)
-                budget.bytes += min(len(payload), cap)
                 if len(payload) > cap:
                     budget.limited = True
                     continue
-                data = payload.decode("utf-8-sig")
-            except (OSError, UnicodeError):
+                data = to_markdown(suffix, payload)
+            except (OSError, Unreadable):
                 continue
             finally:
                 os.close(fd)
+            size = len(data.encode("utf-8"))
+            if budget.bytes + size > MAX_CORPUS_BYTES:
+                budget.limited = True
+                return
+            budget.bytes += size
             budget.files += 1
             yield relative, data
 
@@ -206,10 +217,29 @@ def _directory(path: Path) -> Iterator[int]:
         os.close(fd)
 
 
+def _labels(roots: list[Path]) -> list[str]:
+    """Name each folder by its own name when several are shared, so paths stay unambiguous."""
+    if len(roots) == 1:
+        return [""]
+    labels: list[str] = []
+    for root in roots:
+        base = root.name or "docs"
+        label, n = base, 2
+        while label in labels:
+            label, n = f"{base}-{n}", n + 1
+        labels.append(label)
+    return labels
+
+
 class KnowledgeIndex:
-    def __init__(self, root: Path):
-        self.root = Path(os.path.abspath(os.path.expanduser(root)))
+    def __init__(self, root: Path | str | Iterable[Path | str]):
+        paths = [root] if isinstance(root, (str, os.PathLike)) else list(root)
+        if not paths:
+            raise ValueError("Name at least one folder to share.")
+        self.roots = [Path(os.path.abspath(os.path.expanduser(p))) for p in paths]
+        self.root = self.roots[0]
         self.lock = threading.RLock()
+        self.refreshed_at = 0.0
         self.database = self._database()
         self.stats = {"documents": 0, "sections": 0, "limited": False}
         try:
@@ -243,21 +273,22 @@ class KnowledgeIndex:
             budget = Budget()
             document_count = section_count = 0
             try:
-                with _directory(self.root) as root:
-                    for path, markdown in _documents(root, "", 0, budget):
-                        document_count += 1
-                        for part in split_markdown(path, markdown):
+                for folder, label in zip(self.roots, _labels(self.roots)):
+                    with _directory(folder) as root:
+                        for path, markdown in _documents(root, label, 0, budget):
+                            document_count += 1
+                            for part in split_markdown(path, markdown):
+                                if section_count >= MAX_SECTIONS:
+                                    budget.limited = True
+                                    break
+                                cursor = db.execute("INSERT INTO sections VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                                    part.section_id, part.path, part.heading[:500], part.text,
+                                    part.start_line, part.end_line, part.kind,
+                                ))
+                                db.execute("INSERT INTO locator VALUES (?, ?)", (part.section_id, cursor.lastrowid))
+                                section_count += 1
                             if section_count >= MAX_SECTIONS:
-                                budget.limited = True
                                 break
-                            cursor = db.execute("INSERT INTO sections VALUES (?, ?, ?, ?, ?, ?, ?)", (
-                                part.section_id, part.path, part.heading[:500], part.text,
-                                part.start_line, part.end_line, part.kind,
-                            ))
-                            db.execute("INSERT INTO locator VALUES (?, ?)", (part.section_id, cursor.lastrowid))
-                            section_count += 1
-                        if section_count >= MAX_SECTIONS:
-                            break
                 db.commit()
             except BaseException:
                 db.close()
@@ -265,7 +296,15 @@ class KnowledgeIndex:
             old, self.database = self.database, db
             old.close()
             self.stats = {"documents": document_count, "sections": section_count, "limited": budget.limited}
+            self.refreshed_at = time.monotonic()
             return self.stats.copy()
+
+    def refresh_if_older(self, seconds: float) -> None:
+        """Pick up edits to the shared folders without a restart."""
+        if seconds > 0 and time.monotonic() - self.refreshed_at >= seconds:
+            with self.lock:
+                if time.monotonic() - self.refreshed_at >= seconds:
+                    self.refresh()
 
     @staticmethod
     def _citation(row: sqlite3.Row) -> dict:

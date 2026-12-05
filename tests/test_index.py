@@ -35,7 +35,7 @@ class KnowledgeIndexTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 index.read("../../etc/passwd")
 
-    def test_does_not_follow_links_or_index_hidden_or_plain_files(self):
+    def test_does_not_follow_links_or_index_hidden_or_unsupported_files(self):
         outside = self.base / "outside.md"
         outside.write_text("canaryoutside")
         (self.root / "file-link.md").symlink_to(outside)
@@ -43,7 +43,7 @@ class KnowledgeIndexTests(unittest.TestCase):
         os.link(outside, self.root / "hardlink.md")
         (self.root / ".hidden").mkdir()
         (self.root / ".hidden" / "hidden.md").write_text("canaryhidden")
-        (self.root / "not-markdown.txt").write_text("canarytext")
+        (self.root / "program.exe").write_text("canarytext")
         (self.root / "ok.md").write_text("canaryinside")
         with KnowledgeIndex(self.root) as index:
             self.assertEqual(index.stats["documents"], 1)
