@@ -82,8 +82,35 @@ class KnowledgeIndexTests(unittest.TestCase):
             self.assertEqual(match["kind"], "documented_gap")
             self.assertEqual(match["excerpt"], "")
             self.assertEqual(index.read(match["section_id"])["kind"], "documented_gap")
-            self.assertEqual(index.search("parent")["status"], "matches")
+            # "Parent" has no text of its own, so only its gap subsection matches.
+            self.assertEqual(index.search("parent")["status"], "documented_gap")
             self.assertEqual(index.search("unsupported question")["status"], "no_matches")
+
+    def test_heading_marked_unwritten_is_a_gap(self):
+        (self.root / "fees.md").write_text(
+            "# Fees\n\n## Fee schedule (TBD)\n\n## Late payment [WIP]\nDraft notes.\n"
+            "\n## Refunds\nRefunds take 10 days.\n"
+        )
+        with KnowledgeIndex(self.root) as index:
+            for query in ("fee schedule", "late payment"):
+                result = index.search(query)
+                self.assertEqual(result["status"], "documented_gap", query)
+                self.assertEqual(result["matches"][0]["excerpt"], "")
+            self.assertEqual(index.search("refunds")["status"], "matches")
+
+    def test_bare_heading_is_an_empty_section_not_an_answer(self):
+        (self.root / "guide.md").write_text(
+            "# Onboarding\n## Qualifying a client\n## Site visits\nBook a slot first.\n"
+        )
+        with KnowledgeIndex(self.root) as index:
+            result = index.search("qualifying client")
+            self.assertEqual(result["status"], "documented_gap")
+            self.assertEqual(result["matches"][0]["kind"], "empty_section")
+            self.assertEqual(result["matches"][0]["excerpt"], "")
+            # A heading whose subsections hold the text is not indexed by itself.
+            headings = [m["heading"] for m in index.search("onboarding", limit=20)["matches"]]
+            self.assertNotIn("Onboarding", headings)
+            self.assertEqual(index.search("site visits")["status"], "matches")
 
     def test_heading_line_numbers_and_fenced_code(self):
         sections = list(split_markdown("guide.md", "intro\n# Parent\n```md\n## fake\n```\n## Child\nbody"))

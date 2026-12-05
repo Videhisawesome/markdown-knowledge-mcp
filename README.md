@@ -48,7 +48,16 @@ Use the equivalent stdio setup in clients with a different configuration format.
 
 ## Mark a documentation gap
 
-If a section is deliberately unwritten, make `<!-- knowledge-gap -->` the entire body under its heading. A matching gap is labeled `documented_gap` and returns the citation but no excerpt. An ordinary no-match is labeled `no_matches`. If another document has written material on the same topic, inspect that source separately.
+A heading with nothing written under it is the most dangerous search result: it matches the question almost word for word and gives the model nothing to answer from, which is when it invents one. So the server never returns a bare heading as an answer.
+
+- **Explicit gap:** make `<!-- knowledge-gap -->` the entire body under a heading, or end the heading with `(TBD)`, `(TODO)`, `(WIP)`, `[WIP]`, `(Not ready)`, `(Missing)` or `(Coming soon)`. The section has kind `documented_gap`.
+- **Empty heading:** a heading with no text and no subsections has kind `empty_section`. A heading with no text of its own but with subsections is not indexed separately, because each subsection's heading trail already includes it.
+
+A gap returns its citation but no excerpt. When every match is a gap, the search status is `documented_gap`; an ordinary no-match is `no_matches`. If another document has written material on the same topic, inspect that source separately.
+
+## Why lexical search
+
+Documentation is full of headings that look alike and mean different things, such as the same procedure written for two different audiences. Semantic similarity is exactly the mechanism that would serve one as the other. Lexical search only matches words that are actually present, so it can always show why a section matched, and a miss is reported as a miss.
 
 ## Privacy and limits
 

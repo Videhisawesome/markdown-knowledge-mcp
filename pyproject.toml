@@ -11,6 +11,19 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["mcp>=1.26,<2"]
+keywords = ["mcp", "mcp-server", "model-context-protocol", "markdown", "search", "sqlite", "fts5", "knowledge-base", "citations"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Processing :: Indexing",
+]
+
+[project.urls]
+Homepage = "https://github.com/Videhisawesome/markdown-knowledge-mcp"
+Issues = "https://github.com/Videhisawesome/markdown-knowledge-mcp/issues"
 
 [project.scripts]
 markdown-knowledge-mcp = "markdown_knowledge_mcp.__main__:main"

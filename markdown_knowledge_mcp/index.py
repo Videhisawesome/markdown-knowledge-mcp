@@ -24,6 +24,10 @@ CLOSING_HASHES = re.compile(r"[ \t]+#+\s*$")
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
 WORD = re.compile(r"[^\W_]+", re.UNICODE)
 GAP_MARKER = "<!-- knowledge-gap -->"
+# Headings such as "Fee schedule (TBD)" or "Escalation [WIP]" name a topic the author
+# has not written. They match questions almost word for word, so they are gaps, never content.
+HEADING_GAP = re.compile(r"[(\[]\s*(?:tbd|todo|wip|not\s+ready|missing|coming\s+soon)\s*[)\]]\s*$", re.I)
+GAP_KINDS = frozenset({"documented_gap", "empty_section"})
 
 
 @dataclass(frozen=True)
@@ -41,12 +45,35 @@ def _section(path: str, trail: str, first: int, end: int, lines: list[str]) -> S
     raw = "\n".join(lines[first - 1 : end]).strip()
     identity = sha256(f"{path}\x00{first}\x00{trail}\x00{raw}".encode()).hexdigest()[:24]
     body = "\n".join(lines[first - 1 : end][1:]).strip() if trail != "(preamble)" else raw
-    kind = "documented_gap" if body == GAP_MARKER else "source"
+    title = trail.rsplit(" / ", 1)[-1]
+    if body == GAP_MARKER or (trail != "(preamble)" and HEADING_GAP.search(title)):
+        kind = "documented_gap"
+    elif not body:
+        kind = "empty_section"
+    else:
+        kind = "source"
     return Section(identity, path, trail, first, end, raw, kind)
 
 
 def split_markdown(path: str, text: str) -> Iterator[Section]:
-    """Split ATX-heading sections and retain one-based, inclusive source ranges."""
+    """Split ATX-heading sections, keeping one-based, inclusive source ranges.
+
+    A heading with no text of its own is dropped when subsections follow it (their
+    heading trail already names it) and kept as an ``empty_section`` gap otherwise,
+    so a bare heading is never returned as if it were an answer.
+    """
+    sections = list(_split(path, text))
+    for position, section in enumerate(sections):
+        if section.kind == "empty_section":
+            following = sections[position + 1] if position + 1 < len(sections) else None
+            if following and following.path == section.path and following.heading.startswith(
+                section.heading + " / "
+            ):
+                continue
+        yield section
+
+
+def _split(path: str, text: str) -> Iterator[Section]:
     lines = text.splitlines()
     stack: list[tuple[int, str]] = []
     first = 1
@@ -263,13 +290,13 @@ class KnowledgeIndex:
             ).fetchall()
             matches = [
                 {**self._citation(row), "excerpt": (
-                    "" if row["kind"] == "documented_gap" else (row["excerpt"] or "")[:640]
+                    "" if row["kind"] in GAP_KINDS else (row["excerpt"] or "")[:640]
                 )}
                 for row in rows
             ]
         status = "no_matches"
         if matches:
-            status = ("documented_gap" if all(item["kind"] == "documented_gap" for item in matches)
+            status = ("documented_gap" if all(item["kind"] in GAP_KINDS for item in matches)
                       else "matches")
         return {"status": status, "matches": matches}
 
